@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 - Add content about SHA1 argument to README.md.
+- Fix README.md.
 
 ## [0.0.5] - 2024-01-02
 ### Changed

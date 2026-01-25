@@ -72,7 +72,7 @@ r}{|((
 */
 ```
 
-- diacode.php will do this.
+- diacom.php will do this.
 
 ```
 $ php sample/type-a.php @SHA1SUM@ <<EOO
@@ -110,7 +110,7 @@ EOO
 - Each script should process the block before the first '*/'.
 - Because some scripts may process the next block of code, or the entire code.
 
-- diacode.php only requires stdin and stdout, so you can run these scripts under Docker.
+- diacom.php only requires stdin and stdout, so you can run these scripts under container.
 
 - @SHA1SUM@ is a SHA1 hexadecimal string and is passed as a command line parameter(argv).
 - Please use this if your helper script needs to know the version of the code.
