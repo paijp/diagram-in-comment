@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>syntaxdiagram preview</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; font-family: sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #app { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  header { padding: 6px 12px; background: #eee; border-bottom: 1px solid #ccc; font-size: 13px; display: flex; align-items: center; gap: 10px; }
+  header a { color: #06c; cursor: pointer; text-decoration: none; }
+  header a:hover { text-decoration: underline; }
+  header .spacer { flex: 1; }
+  header input.title { font-size: 13px; padding: 3px 6px; border: 1px solid #ccc; border-radius: 3px; width: 260px; }
+  header button { font-size: 13px; padding: 3px 10px; }
+
+  main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #preview { flex: 1 1 0; overflow: auto; padding: 10px; background: #fff; border-bottom: 1px solid #ccc; min-height: 0; }
+  #preview svg { display: block; }
+  #src { flex: 1 1 0; min-height: 0; width: 100%; box-sizing: border-box; border: 0; padding: 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; resize: none; outline: none; }
+  .pane-label { padding: 4px 10px; font-size: 12px; background: #f6f6f6; border-bottom: 1px solid #ddd; color: #555; }
+
+  #index { padding: 20px 24px; overflow: auto; }
+  #index h1 { font-size: 18px; margin: 0 0 12px 0; }
+  #index ul { list-style: none; padding: 0; margin: 0 0 16px 0; }
+  #index li { padding: 6px 8px; border-bottom: 1px solid #eee; display: flex; align-items: center; gap: 10px; }
+  #index li a { color: #06c; text-decoration: none; flex: 1; cursor: pointer; }
+  #index li a:hover { text-decoration: underline; }
+  #index li .meta { color: #888; font-size: 12px; }
+  #index li button { font-size: 12px; }
+  #index .empty { color: #888; font-style: italic; }
+  #index button.new { font-size: 14px; padding: 6px 14px; }
+</style>
+</head>
+<body>
+
+<div id="app"></div>
+
+<script>
+"use strict";
+
+/* ---------- Renderer (SVG) ---------- */
+
+function escXml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"
+  }[c]));
+}
+function mbStrwidth(s) { return s.length; }
+
+let systeminfo;
+function P(mul = 1, div = 1) { return systeminfo.v_fontsize * mul / div; }
+function gAppend(gid, s) { if (gid) gid.svg += s; }
+
+class SystemInfo {
+  constructor() { this.v_fontsize = 14; }
+}
+
+class ConstHolder {
+  constructor(string = "", color = "000000") { this.string = string; this.color = color; }
+  draw(left, top, gid) {
+    const len = mbStrwidth(this.string);
+    const offset = Math.max(4 - len, 2) * P(1, 4);
+    const bottom = top + P(5, 2);
+    const right = left + len * P(1, 2) + offset * 2;
+    gAppend(gid, `<rect stroke="#${this.color}" fill="none" x="${left}" y="${top + P(1, 4)}" width="${right - left}" height="${P(8, 4)}" rx="${P()}" ry="${P()}"/>`);
+    gAppend(gid, `<text stroke="none" fill="#${this.color}" x="${(left + right) / 2}" y="${top + P(6.75, 4) - 1}" text-anchor="middle" font-size="${P()}">${escXml(this.string)}</text>`);
+    return { right, bottom, flag: 0 };
+  }
+}
+
+class VariableHolder {
+  constructor(string = "", color = "000000") { this.string = string; this.color = color; }
+  draw(left, top, gid) {
+    const bottom = top + P(5, 2);
+    const right = left + mbStrwidth(this.string) * P(1, 2) + P();
+    gAppend(gid, `<rect stroke="#${this.color}" fill="none" x="${left}" y="${top + P(1, 4)}" width="${right - left}" height="${P(8, 4)}" />`);
+    gAppend(gid, `<text stroke="none" fill="#${this.color}" x="${(left + right) / 2}" y="${top + P(6.75, 4) - 1}" text-anchor="middle" font-size="${P()}">${escXml(this.string)}</text>`);
+    return { right, bottom, flag: 0 };
+  }
+}
+
+class LinerHolder {
+  constructor(color = "000000") { this.itemlist = []; this.color = color; }
+  additem(item) { this.itemlist.push(item); }
+  draw(left, top, gid) {
+    let flagleft = 0, flagright = 0;
+    let right = left;
+    let bottom = top + P(5, 2);
+    for (let i = 0; i < this.itemlist.length; i++) {
+      left = right;
+      const rm = this.itemlist[i].draw(left, top, null);
+      const f = rm.flag;
+      if (i === 0) flagleft = f & 1;
+      else if ((f & 1) || flagright) {
+        /* no connector */
+      } else {
+        left = right + P();
+        gAppend(gid, `<line stroke="#${this.color}" x1="${right}" y1="${top + P(5, 4)}" x2="${left}" y2="${top + P(5, 4)}" />`);
+      }
+      flagright = f & 2;
+      const rd = this.itemlist[i].draw(left, top, gid);
+      right = rd.right;
+      bottom = Math.max(bottom, rd.bottom);
+    }
+    return { right, bottom, flag: flagleft | flagright };
+  }
+}
+
+class FunctionHolder {
+  constructor() { this.itemlist = [[], []]; this.selecter = 0; }
+  additem(item) { this.itemlist[this.selecter].push(item); }
+  draw(left, top, gid) {
+    if (this.itemlist[1].length === 0)
+      return this.drawInner(left, top, gid);
+
+    const m0 = this.drawInner(left, top, null);
+    let right = m0.right, bottom = m0.bottom;
+    const bodywidth = right - left;
+    const widthlist = [];
+    let t = bottom;
+    for (let i = 0; i < this.itemlist[1].length; i++) {
+      t = bottom;
+      const r = this.itemlist[1][i].draw(left, t, null);
+      bottom = r.bottom;
+      widthlist[i] = r.right - left;
+      right = Math.max(right, r.right + P());
+    }
+    right += P(2);
+    const v = P(4 * (Math.sqrt(2) - 1), 6);
+
+    gAppend(gid, `<path fill="none" d="M${left + P()},${top + P(5, 4)} C${left + P() - v},${top + P(5, 4)} ${left + P(1, 2)},${top + P(7, 4) - v} ${left + P(1, 2)},${top + P(7, 4)} L${left + P(1, 2)},${t + P(3, 4)}"/>`);
+    gAppend(gid, `<path fill="none" d="M${right - P(1, 2)},${t + P(3, 4)} L${right - P(1, 2)},${top + P(7, 4)} C${right - P(1, 2)},${top + P(7, 4) - v} ${right - P() + v},${top + P(5, 4)} ${right - P()},${top + P(5, 4)}" />`);
+
+    const width = right - left;
+    const offset0 = (width - bodywidth) / 2;
+    const linepos0 = top + P(5, 4);
+    gAppend(gid, `<line x1="${left}" y1="${linepos0}" x2="${left + offset0}" y2="${linepos0}" />`);
+    gAppend(gid, `<line x1="${right - offset0}" y1="${linepos0}" x2="${right}" y2="${linepos0}" />`);
+
+    const inner = this.drawInner(left + offset0, top, gid);
+    bottom = inner.bottom;
+
+    for (let i = 0; i < this.itemlist[1].length; i++) {
+      const offset = (width - widthlist[i]) / 2;
+      const linepos = bottom + P(5, 4);
+      gAppend(gid, `<path fill="none" d="M${left + P(1, 2)},${linepos - P(1, 2)} C${left + P(1, 2)},${linepos - P(1, 2) + v} ${left + P() - v},${linepos} ${left + P()},${linepos} L${left + offset},${linepos}" />`);
+      gAppend(gid, `<path fill="none" d="M${right - offset},${linepos} L${right - P()},${linepos} C${right - P() + v},${linepos} ${right - P(1, 2)},${linepos - P(1, 2) + v} ${right - P(1, 2)},${linepos - P(1, 2)}" />`);
+      gAppend(gid, `<path fill="none" d="M${right - offset + P(1, 2)},${linepos + Math.round(P(1, 4))} L${right - offset},${linepos} L${right - offset + P(1, 2)},${linepos - Math.round(P(1, 4))}" />`);
+      t = bottom;
+      const rd = this.itemlist[1][i].draw(left + offset, t, gid);
+      bottom = rd.bottom;
+    }
+    return { right, bottom, flag: 3 };
+  }
+  drawInner(left, top, gid) {
+    let right = left, bottom = top;
+    if (this.itemlist[0].length === 0) return { right, bottom, flag: 0 };
+    if (this.itemlist[0].length === 1)
+      return this.itemlist[0][0].draw(left, top, gid);
+
+    const widthlist = [];
+    let t = bottom;
+    for (let i = 0; i < this.itemlist[0].length; i++) {
+      t = bottom;
+      const r = this.itemlist[0][i].draw(left, t, null);
+      bottom = r.bottom;
+      widthlist[i] = r.right - left;
+      right = Math.max(right, r.right);
+    }
+    right += P(2);
+    const v = P(4 * (Math.sqrt(2) - 1), 6);
+    gAppend(gid, `<path fill="none" d="M${left},${top + P(5, 4)} C${left + v},${top + P(5, 4)} ${left + P(1, 2)},${top + P(7, 4) - v} ${left + P(1, 2)},${top + P(7, 4)} L${left + P(1, 2)},${t + P(3, 4)}"/>`);
+    gAppend(gid, `<path fill="none" d="M${right - P(1, 2)},${t + P(3, 4)} L${right - P(1, 2)},${top + P(7, 4)} C${right - P(1, 2)},${top + P(7, 4) - v} ${right - v},${top + P(5, 4)} ${right},${top + P(5, 4)}" />`);
+    const width = right - left;
+    bottom = top;
+    for (let i = 0; i < this.itemlist[0].length; i++) {
+      const offset = (width - widthlist[i]) / 2;
+      const linepos = bottom + P(5, 4);
+      if (i === 0) {
+        gAppend(gid, `<line x1="${left}" y1="${linepos}" x2="${left + offset}" y2="${linepos}" />`);
+        gAppend(gid, `<line x1="${right - offset}" y1="${linepos}" x2="${right}" y2="${linepos}" />`);
+      } else {
+        gAppend(gid, `<path fill="none" d="M${left + P(1, 2)},${linepos - P(1, 2)} C${left + P(1, 2)},${linepos - P(1, 2) + v} ${left + P() - v},${linepos} ${left + P()},${linepos} L${left + offset},${linepos}" />`);
+        gAppend(gid, `<path fill="none" d="M${right - offset},${linepos} L${right - P()},${linepos} C${right - P() + v},${linepos} ${right - P(1, 2)},${linepos - P(1, 2) + v} ${right - P(1, 2)},${linepos - P(1, 2)}" />`);
+      }
+      t = bottom;
+      const rd = this.itemlist[0][i].draw(left + offset, t, gid);
+      bottom = rd.bottom;
+    }
+    return { right, bottom, flag: 3 };
+  }
+}
+
+function render(text) {
+  systeminfo = new SystemInfo();
+  const rootholder = new LinerHolder();
+  const stack = [rootholder];
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    let m = line.match(/^#([_A-Za-z][_0-9A-Za-z]*)=([0-9]+)/);
+    if (m) {
+      systeminfo["v_" + m[1]] = +m[2];
+      continue;
+    }
+    let color = "000000";
+    const a = line.match(/^([^[(]*)(.*)/);
+    if (!a) continue;
+    for (const ch of a[1]) {
+      switch (ch) {
+        case "?": color = "ffa000"; break;
+        case "{":
+          stack.unshift(new FunctionHolder());
+          stack[1].additem(stack[0]);
+          stack.unshift(new LinerHolder(color));
+          stack[1].additem(stack[0]);
+          break;
+        case "}":
+          if (stack.length < 3) break;
+          stack.shift(); stack.shift();
+          break;
+        case "|":
+          if (stack.length < 3) break;
+          stack.shift();
+          stack.unshift(new LinerHolder(color));
+          stack[1].selecter = 0;
+          stack[1].additem(stack[0]);
+          break;
+        case "r":
+          if (stack.length < 3) break;
+          stack.shift();
+          stack.unshift(new LinerHolder(color));
+          stack[1].selecter = 1;
+          stack[1].additem(stack[0]);
+          break;
+      }
+    }
+    const rest = a[2];
+    if (rest[0] === "(") {
+      stack[0].additem(new ConstHolder(rest.slice(1), color));
+    } else if (rest[0] === "[") {
+      stack[0].additem(new VariableHolder(rest.slice(1), color));
+    }
+  }
+  const gid = { svg: "" };
+  const r = rootholder.draw(2, 0, gid);
+  const w = r.right + 2;
+  const h = r.bottom;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}px" height="${h}px" stroke="#000000" fill="#000000" stroke-width="2px">${gid.svg}</svg>`;
+}
+
+/* ---------- Storage ---------- */
+
+const STORAGE_KEY = "syntaxdiagram-preview.files.v1";
+
+const DEFAULT_CONTENT = `{{|({
+|(}
+|(|
+|(r
+|(?
+r}{|((
+[literal
+|([
+[name
+}|(#
+[config key
+(=
+[number
+}
+`;
+
+function loadAll() {
+  try {
+    const j = localStorage.getItem(STORAGE_KEY);
+    if (!j) return {};
+    return JSON.parse(j) || {};
+  } catch (e) { return {}; }
+}
+function saveAll(all) { localStorage.setItem(STORAGE_KEY, JSON.stringify(all)); }
+function loadFile(id) { return loadAll()[id] || null; }
+function saveFile(id, patch) {
+  const all = loadAll();
+  const cur = all[id] || { id, title: "", content: "", createdAt: Date.now() };
+  all[id] = Object.assign(cur, patch, { updatedAt: Date.now() });
+  saveAll(all);
+  return all[id];
+}
+function deleteFile(id) {
+  const all = loadAll();
+  delete all[id];
+  saveAll(all);
+}
+function newId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+function createFile() {
+  const id = newId();
+  const all = loadAll();
+  const n = Object.keys(all).length + 1;
+  const f = { id, title: `syntaxdiagram ${n}`, content: DEFAULT_CONTENT, createdAt: Date.now(), updatedAt: Date.now() };
+  all[id] = f;
+  saveAll(all);
+  return f;
+}
+
+/* ---------- Routing ---------- */
+
+function currentRoute() {
+  const h = location.hash.replace(/^#/, "");
+  if (h.startsWith("f/")) return { name: "file", id: h.slice(2) };
+  return { name: "index" };
+}
+function go(hash) { location.hash = hash; }
+
+window.addEventListener("hashchange", route);
+document.addEventListener("DOMContentLoaded", route);
+
+function route() {
+  const r = currentRoute();
+  if (r.name === "file") {
+    const f = loadFile(r.id);
+    if (!f) { go(""); return; }
+    renderEditor(f);
+  } else {
+    renderIndex();
+  }
+}
+
+/* ---------- Views ---------- */
+
+function fmtDate(t) {
+  if (!t) return "";
+  const d = new Date(t);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function renderIndex() {
+  const all = loadAll();
+  const files = Object.values(all).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const app = document.getElementById("app");
+  app.innerHTML = `
+    <div id="index">
+      <h1>syntaxdiagram preview</h1>
+      <p><button class="new" id="new-btn">+ 新しい syntaxdiagram</button></p>
+      ${files.length === 0
+        ? `<p class="empty">まだファイルがありません。上のボタンで作成してください。</p>`
+        : `<ul>${files.map(f => `
+            <li>
+              <a data-id="${f.id}">${escXml(f.title || "(無題)")}</a>
+              <span class="meta">${fmtDate(f.updatedAt)}</span>
+              <button data-del="${f.id}">削除</button>
+            </li>`).join("")}</ul>`}
+    </div>`;
+  document.getElementById("new-btn").addEventListener("click", () => {
+    const f = createFile();
+    go(`f/${f.id}`);
+  });
+  app.querySelectorAll("a[data-id]").forEach(a => {
+    a.addEventListener("click", () => go(`f/${a.dataset.id}`));
+  });
+  app.querySelectorAll("button[data-del]").forEach(b => {
+    b.addEventListener("click", () => {
+      if (confirm("このファイルを削除しますか?")) {
+        deleteFile(b.dataset.del);
+        renderIndex();
+      }
+    });
+  });
+}
+
+function renderEditor(f) {
+  const app = document.getElementById("app");
+  app.innerHTML = `
+    <header>
+      <a id="back-link">← 一覧</a>
+      <input class="title" id="title" value="${escXml(f.title)}">
+      <span class="spacer"></span>
+      <span id="status" style="color:#888;font-size:12px">保存済み</span>
+    </header>
+    <main>
+      <div class="pane-label">preview</div>
+      <div id="preview"></div>
+      <div class="pane-label">input</div>
+      <textarea id="src" spellcheck="false"></textarea>
+    </main>`;
+
+  const titleEl = document.getElementById("title");
+  const srcEl = document.getElementById("src");
+  const previewEl = document.getElementById("preview");
+  const statusEl = document.getElementById("status");
+  srcEl.value = f.content;
+
+  function update() { previewEl.innerHTML = render(srcEl.value); }
+  function markSaved() { statusEl.textContent = "保存済み"; }
+  function markDirty() { statusEl.textContent = "保存中…"; }
+
+  update();
+
+  srcEl.addEventListener("input", () => {
+    markDirty();
+    saveFile(f.id, { content: srcEl.value });
+    update();
+    markSaved();
+  });
+  titleEl.addEventListener("input", () => {
+    markDirty();
+    saveFile(f.id, { title: titleEl.value });
+    markSaved();
+  });
+  document.getElementById("back-link").addEventListener("click", () => go(""));
+}
+</script>
+</body>
+</html>
